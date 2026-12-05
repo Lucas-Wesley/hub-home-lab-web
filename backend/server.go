@@ -45,6 +45,7 @@ func newServer(a *app, web fs.FS, version string) http.Handler {
 	mux.HandleFunc("GET /api/claude", a.comClaude(a.handleClaude))
 	mux.HandleFunc("POST /api/claude/ativa", a.comClaude(a.handleContaAtiva))
 	mux.HandleFunc("PUT /api/claude/contas/{conta}", a.comClaude(a.handleTokenDaConta))
+	mux.HandleFunc("DELETE /api/claude/contas/{conta}", a.comClaude(a.handleApagarConta))
 
 	mux.HandleFunc("GET /api/sugestoes", a.handleSugestoes)
 	mux.HandleFunc("PUT /api/sugestoes/{id}", a.handleGuardarSugestao)

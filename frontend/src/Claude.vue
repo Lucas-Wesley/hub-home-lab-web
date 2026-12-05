@@ -16,6 +16,19 @@ const token = ref('')
 
 const QUASE_NO_FIM = 0.9
 
+// 05/12: mais contas (a 3ª, a 4ª…), cada uma com nome; o id sai do nome.
+const nova = ref({ aberta: false, nome: '', token: '' })
+const idDoNome = (n) => n.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 30)
+async function adicionar() {
+  const id = idDoNome(nova.value.nome)
+  if (!id) return recado('Dê um nome para a conta.', true)
+  if (contas.value?.some((c) => c.id === id)) return recado('Já existe uma conta com esse nome.', true)
+  if (await mudar('PUT', `/api/claude/contas/${id}`, { token: nova.value.token, nome: nova.value.nome.trim() }, `Conta ${nova.value.nome.trim()} guardada.`)) nova.value = { aberta: false, nome: '', token: '' }
+}
+function apagar(c) {
+  if (confirm(`Apagar a conta ${c.nome} do Hub? O token sai daqui (a conta no Claude continua).`)) mudar('DELETE', `/api/claude/contas/${c.id}`, undefined, `Conta ${c.nome} apagada.`)
+}
+
 async function carregar() {
   ocupado.value = true
   try {
@@ -167,6 +180,7 @@ onMounted(carregar)
           <template v-if="c.medido_em">Medido {{ dataHora(c.medido_em) }} · </template>
           Token gravado em {{ data(c.gravado_em) }}, vence em {{ data(c.vence_em) }}
           · <button class="link" @click="abrirCampo(c)">Trocar token</button>
+          <template v-if="c.extra && !c.ativa"> · <button class="link" @click="apagar(c)">Apagar</button></template>
         </p>
       </template>
       <p v-else class="suave pequeno">Sem token ainda.</p>
@@ -176,6 +190,20 @@ onMounted(carregar)
         <div class="linha-do-campo">
           <input v-model="token" class="campo" type="password" placeholder="sk-ant-oat01-…" autocomplete="off" spellcheck="false" :aria-label="`Token da conta ${c.nome}`" />
           <button class="botao" :disabled="ocupado || !token.trim()">Guardar</button>
+        </div>
+      </form>
+    </section>
+
+    <section v-if="contas" class="cartao cheio conta nova" data-nova-conta>
+      <div class="cabeca"><h2>Outra conta</h2></div>
+      <p v-if="!nova.aberta" class="suave pequeno">Guarde aqui uma 3ª, 4ª conta do Claude para medir o uso e poder usar.
+        <button class="link" @click="nova.aberta = true">Adicionar conta</button></p>
+      <form v-else class="colar" @submit.prevent="adicionar">
+        <p class="suave pequeno">No terminal do Mac, logado nessa conta, rode <code>claude setup-token</code> e cole aqui o token que ele mostrar.</p>
+        <input v-model="nova.nome" class="campo" type="text" placeholder="Nome da conta (ex.: Conta 3)" aria-label="Nome da conta nova" />
+        <div class="linha-do-campo">
+          <input v-model="nova.token" class="campo" type="password" placeholder="sk-ant-oat01-…" autocomplete="off" spellcheck="false" aria-label="Token da conta nova" />
+          <button class="botao" :disabled="ocupado || !nova.token.trim() || !nova.nome.trim()">Guardar</button>
         </div>
       </form>
     </section>
@@ -301,6 +329,8 @@ onMounted(carregar)
   cursor: pointer;
   text-decoration: underline;
 }
+
+.nova .colar { display: grid; gap: 8px; }
 
 .colar p {
   margin: 0 0 8px;

@@ -363,6 +363,31 @@ test('Claude mostra onde deveria estar na janela e quando acaba no ritmo atual',
   await expect(page.locator('.conta', { hasText: 'Empresa' }).getByText(/Dentro do ritmo: o ideal agora seria 27%\. Assim termina em ~37%/)).toBeVisible()
 })
 
+test('Claude: adicionar uma 3ª conta com nome e token, e apagar uma extra', async ({ page }) => {
+  const conta = (id, nome, ativa, extra = false) => ({ id, nome, ativa, extra, configurada: true, gravado_em: '2026-11-10T12:00:00Z', vence_em: '2027-11-10T12:00:00Z',
+    uso: { esgotada: false, cinco_horas: { uso: 0.1, zera_em: '2026-12-05T17:00:00Z' }, semana: { uso: 0.2, zera_em: '2026-12-09T17:00:00Z' } } })
+  const duas = [conta('pessoal', 'Pessoal', true), conta('empresa', 'Empresa', false)]
+  let pedido = null
+  await page.route('**/api/claude?medir=1', (r) => r.fulfill({ json: { contas: duas } }))
+  await page.route('**/api/claude/contas/*', (r) => {
+    pedido = { metodo: r.request().method(), url: r.request().url(), corpo: r.request().postDataJSON?.() }
+    r.fulfill({ json: { contas: r.request().method() === 'DELETE' ? duas : [...duas, conta('conta-3', 'Conta 3', false, true)] } })
+  })
+  await page.goto('/#/claude')
+  const nova = page.locator('[data-nova-conta]')
+  await nova.getByRole('button', { name: 'Adicionar conta' }).click()
+  await nova.getByLabel('Nome da conta nova').fill('Conta 3')
+  await nova.getByLabel('Token da conta nova').fill('sk-ant-oat01-terceira-000000000000000000000000000000000000000')
+  await nova.getByRole('button', { name: 'Guardar' }).click()
+  await expect(page.locator('.conta', { hasText: 'Conta 3' }).first()).toBeVisible()
+  expect(pedido.metodo).toBe('PUT')
+  expect(pedido.url).toContain('/api/claude/contas/conta-3')
+  expect(pedido.corpo.nome).toBe('Conta 3')
+  page.once('dialog', (d) => d.accept())
+  await page.locator('.conta', { hasText: 'Conta 3' }).first().getByRole('button', { name: 'Apagar' }).click()
+  await expect.poll(() => pedido.metodo).toBe('DELETE')
+})
+
 test('Rede mostra onde a internet parou e as quedas com o registro do roteador', async ({ page }) => {
   const agora = Date.now()
   const iso = (s) => new Date(agora - s * 1000).toISOString().replace(/\.\d+Z$/, 'Z')

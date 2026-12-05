@@ -120,7 +120,7 @@ func TestClaudeRecusaTokenRuimEContaSemToken(t *testing.T) {
 	}{
 		{"/api/claude/contas/pessoal", "token", "curto", 400},
 		{"/api/claude/contas/pessoal", "token", "sk-ant-oat01-vencido-000000000000000000000000000000000000000000", 400},
-		{"/api/claude/contas/outra", "token", tokenPessoal, 404},
+		{"/api/claude/contas/OUTRA", "token", tokenPessoal, 400},
 	}
 	for _, c := range casos {
 		if s := e.pedir("PUT", c.caminho, map[string]string{c.campo: c.valor}, nil); s != c.status {
@@ -202,5 +202,38 @@ func TestLerUsoDoClaude(t *testing.T) {
 	u, _ = lerUsoDoClaude([]byte(`{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","unifiedWindows":{"five_hour":{"utilization":1,"status":"rejected"},"seven_day":{"utilization":0.7}}}}`))
 	if !u.Esgotada {
 		t.Errorf("esgotada: %+v", u)
+	}
+}
+
+// 05/12: mais contas além das duas fixas, cada uma com nome; dá para ativar e apagar (menos a ativa e as fixas).
+func TestClaudeContasExtras(t *testing.T) {
+	e, f, pasta := comClaude(t)
+	tokenTerceira := "sk-ant-oat01-terceira-00000000000000000000000000000000000000000"
+	f.usos[tokenTerceira] = usoDaConta{CincoHoras: janela{Uso: 0.5}, Semana: janela{Uso: 0.2}}
+	e.pedir("PUT", "/api/claude/contas/pessoal", map[string]string{"token": tokenPessoal}, nil)
+	var r respostaClaude
+	if s := e.pedir("PUT", "/api/claude/contas/conta-3", map[string]string{"token": tokenTerceira, "nome": "Conta 3"}, &r); s != 200 || len(r.Contas) != 3 {
+		t.Fatalf("terceira: %d %+v", s, r)
+	}
+	c := r.Contas[2]
+	if c.ID != "conta-3" || c.Nome != "Conta 3" || !c.Configurada || !c.Extra || c.Ativa || c.Uso == nil || c.Uso.CincoHoras.Uso != 0.5 {
+		t.Fatalf("terceira na tela: %+v", c)
+	}
+	if r.Contas[0].Extra || r.Contas[1].Extra {
+		t.Error("as fixas não são extras")
+	}
+	if s := e.pedir("POST", "/api/claude/ativa", map[string]string{"conta": "conta-3"}, &r); s != 200 || tokenAtivo(t, pasta) != tokenTerceira {
+		t.Fatalf("ativar a terceira: %d", s)
+	}
+	if s := e.pedir("DELETE", "/api/claude/contas/conta-3", nil, nil); s != 409 {
+		t.Errorf("apagar a ativa: %d", s)
+	}
+	if s := e.pedir("DELETE", "/api/claude/contas/pessoal", nil, nil); s != 400 {
+		t.Errorf("apagar a fixa: %d", s)
+	}
+	e.pedir("POST", "/api/claude/ativa", map[string]string{"conta": "pessoal"}, nil)
+	r = respostaClaude{}
+	if s := e.pedir("DELETE", "/api/claude/contas/conta-3", nil, &r); s != 200 || len(r.Contas) != 2 {
+		t.Fatalf("apagar a terceira: %d %+v", s, r)
 	}
 }

@@ -12,6 +12,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -46,10 +48,37 @@ func nomeDaConta(id string) string {
 	return id
 }
 
+func contaFixa(id string) bool { return nomeDaConta(id) != id }
+
+// 05/12: além das duas fixas, o Lucas pode guardar mais contas (a 3ª, a 4ª…), cada uma com um nome. O id vem do nome.
+var idDeContaValido = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,29}$`)
+
+type contaListada struct{ id, nome string }
+
+// listaDeContas: as fixas primeiro, depois as extras na ordem em que foram guardadas.
+func listaDeContas(g contasGuardadas) []contaListada {
+	lista := []contaListada{}
+	for _, n := range nomesDasContas {
+		lista = append(lista, contaListada{n.id, n.nome})
+	}
+	extras := []contaListada{}
+	for id, c := range g.Contas {
+		if !contaFixa(id) {
+			extras = append(extras, contaListada{id, primeiro(c.Nome, id)})
+		}
+	}
+	sort.Slice(extras, func(i, j int) bool {
+		a, b := g.Contas[extras[i].id].GravadoEm, g.Contas[extras[j].id].GravadoEm
+		return a < b || (a == b && extras[i].id < extras[j].id)
+	})
+	return append(lista, extras...)
+}
+
 // O que fica no disco (contas.json, só o Hub lê). O token nunca sai pela API.
 type contaGuardada struct {
 	Token     string `json:"token"`
 	GravadoEm string `json:"gravado_em"`
+	Nome      string `json:"nome,omitempty"` // só nas contas extras
 }
 
 type contasGuardadas struct {
@@ -255,6 +284,7 @@ type contaNaTela struct {
 	Uso         *usoDaConta `json:"uso"`
 	MedidoEm    string      `json:"medido_em,omitempty"`
 	Erro        string      `json:"erro,omitempty"`
+	Extra       bool        `json:"extra,omitempty"` // dá para apagar
 }
 
 // visao monta as duas contas; com medir, mede antes as que estão com a medida velha (em paralelo).
@@ -263,11 +293,12 @@ func (c *contasDoClaude) visao(ctx context.Context, medir bool) ([]contaNaTela, 
 	if err != nil {
 		return nil, err
 	}
-	contas := make([]contaNaTela, len(nomesDasContas))
+	lista := listaDeContas(g)
+	contas := make([]contaNaTela, len(lista))
 	var espera sync.WaitGroup
-	for i, n := range nomesDasContas {
+	for i, n := range lista {
 		guardada, ok := g.Contas[n.id]
-		ct := contaNaTela{ID: n.id, Nome: n.nome, Ativa: g.Ativa == n.id, Configurada: ok && guardada.Token != ""}
+		ct := contaNaTela{ID: n.id, Nome: n.nome, Ativa: g.Ativa == n.id, Configurada: ok && guardada.Token != "", Extra: !contaFixa(n.id)}
 		if ct.Configurada {
 			ct.GravadoEm = guardada.GravadoEm
 			if t := lerHora(guardada.GravadoEm); !t.IsZero() {
@@ -301,7 +332,7 @@ func (c *contasDoClaude) problemas(ctx context.Context) []problema {
 		return nil
 	}
 	var ps []problema
-	for _, n := range nomesDasContas {
+	for _, n := range listaDeContas(g) {
 		guardada, ok := g.Contas[n.id]
 		if !ok || guardada.Token == "" {
 			continue
@@ -317,7 +348,7 @@ func (c *contasDoClaude) problemas(ctx context.Context) []problema {
 	if !ok || ativa.Token == "" {
 		return ps
 	}
-	nome := nomeDaConta(g.Ativa)
+	nome := primeiro(g.Contas[g.Ativa].Nome, nomeDaConta(g.Ativa))
 	m := c.medirSeVelha(ctx, g.Ativa, ativa.Token, medidaVelha)
 	switch {
 	case strings.HasPrefix(m.erro, "login recusado"):
@@ -401,12 +432,13 @@ func (a *app) handleContaAtiva(w http.ResponseWriter, r *http.Request) {
 // handleTokenDaConta: {"token": "..."}. Confere o token com o Claude antes de guardar.
 func (a *app) handleTokenDaConta(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("conta")
-	if nomeDaConta(id) == id {
-		erroJSON(w, http.StatusNotFound, "Conta desconhecida.")
+	if !contaFixa(id) && !idDeContaValido.MatchString(id) {
+		erroJSON(w, http.StatusBadRequest, "Nome de conta inválido: use letras minúsculas, números e hífen.")
 		return
 	}
 	var corpo struct {
 		Token string `json:"token"`
+		Nome  string `json:"nome"`
 	}
 	if !lerCorpo(w, r, &corpo) {
 		return
@@ -424,7 +456,11 @@ func (a *app) handleTokenDaConta(w http.ResponseWriter, r *http.Request) {
 	a.claude.mu.Lock()
 	g, err := a.claude.ler()
 	if err == nil {
-		g.Contas[id] = contaGuardada{Token: token, GravadoEm: a.agora()}
+		nome := ""
+		if !contaFixa(id) {
+			nome = primeiro(strings.TrimSpace(corpo.Nome), g.Contas[id].Nome, id)
+		}
+		g.Contas[id] = contaGuardada{Token: token, GravadoEm: a.agora(), Nome: nome}
 		if _, ok := g.Contas[g.Ativa]; !ok {
 			g.Ativa = id
 		}
@@ -437,5 +473,38 @@ func (a *app) handleTokenDaConta(w http.ResponseWriter, r *http.Request) {
 	}
 	a.claude.medidas.Store(id, medida{uso: &u, quando: a.relogio()})
 	log.Printf("claude: token da conta %s trocado", id)
+	a.handleClaude(w, r)
+}
+
+// handleApagarConta: DELETE /api/claude/contas/{conta}. Só as extras, e nunca a ativa.
+func (a *app) handleApagarConta(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("conta")
+	if contaFixa(id) {
+		erroJSON(w, http.StatusBadRequest, "As contas Pessoal e Empresa não se apagam: troque o token delas.")
+		return
+	}
+	a.claude.mu.Lock()
+	g, err := a.claude.ler()
+	if err == nil {
+		if _, ok := g.Contas[id]; !ok {
+			a.claude.mu.Unlock()
+			erroJSON(w, http.StatusNotFound, "Conta desconhecida.")
+			return
+		}
+		if g.Ativa == id {
+			a.claude.mu.Unlock()
+			erroJSON(w, http.StatusConflict, "Essa é a conta ativa: escolha outra antes de apagar.")
+			return
+		}
+		delete(g.Contas, id)
+		err = a.claude.gravar(g)
+	}
+	a.claude.mu.Unlock()
+	if err != nil {
+		falha(w, err)
+		return
+	}
+	a.claude.medidas.Delete(id)
+	log.Printf("claude: conta %s apagada", id)
 	a.handleClaude(w, r)
 }
